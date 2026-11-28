@@ -88,7 +88,8 @@ class JobExecutor:
             playlist_m3u: Whether to write M3U files for playlists.
             album_m3u: Whether to write M3U files for albums.
             artist_m3u: Whether to write one M3U per artist discography.
-            liked_playlist_prefix: Prepended to the Liked Music playlist name.
+            liked_playlist_prefix: Prepended to the Liked Music, Quick picks and
+                Discover Mix playlist names.
             subscription_service: Optional service to update subscription metadata.
             cache_path: Optional directory for extraction cache.
             job_timeout: Seconds a job may go without progress before it is

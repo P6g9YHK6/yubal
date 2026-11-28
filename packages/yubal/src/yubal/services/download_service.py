@@ -128,7 +128,9 @@ class YTDLPDownloader:
             "format": (
                 f"bestaudio[ext={codec}]/bestaudio[acodec={codec}]/bestaudio/best"
             ),
-            "outtmpl": str(output_path),
+            # yt-dlp treats outtmpl as a %-template, so a literal "%(" in a
+            # title (e.g. "100%(hundred percent)") would be parsed as a field
+            "outtmpl": str(output_path).replace("%", "%%"),
             "color": "never",  # Disable ANSI codes in error messages
             "postprocessors": [
                 {

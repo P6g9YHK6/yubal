@@ -638,6 +638,25 @@ class TestYTDLPDownloaderRetry:
         assert "attempt 1/4" in warning_messages[0]
         assert "attempt 2/4" in warning_messages[1]
 
+
+class TestYTDLPDownloaderOptions:
+    """Tests for the options passed to yt-dlp."""
+
+    def test_percent_in_path_is_not_a_template_field(
+        self, download_config: DownloadConfig, tmp_path: Path
+    ) -> None:
+        """A title like '100%(hundred percent)' must stay a literal filename."""
+        import yt_dlp
+
+        downloader = YTDLPDownloader(download_config)
+        output_path = tmp_path / "01 - 100%(hundred percent) 50%s"
+        opts = downloader._build_yt_dlp_options(output_path)
+
+        ydl = yt_dlp.YoutubeDL({"outtmpl": opts["outtmpl"], "quiet": True})
+        filename = ydl.prepare_filename({"id": "x", "ext": "opus", "title": "t"})
+
+        assert filename == str(output_path)
+
     def test_retry_on_429_rate_limit(
         self, download_config: DownloadConfig, tmp_path: Path
     ) -> None:
