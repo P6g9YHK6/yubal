@@ -18,8 +18,10 @@ RUN VITE_VERSION=$VERSION \
 # Install Python dependencies
 FROM ghcr.io/astral-sh/uv:python3.15-trixie-slim AS python-builder
 
+# Some dependencies (httptools) have no wheels for this Python yet and
+# compile from source
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends git \
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
