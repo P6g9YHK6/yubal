@@ -1,12 +1,13 @@
 """Subscription management endpoints."""
 
+from typing import cast
 from uuid import UUID
 
 from fastapi import APIRouter, status
 
 from yubal_api.api.deps import SchedulerDep, SubscriptionServiceDep
 from yubal_api.api.exceptions import QueueFullError
-from yubal_api.db.subscription import SubscriptionType
+from yubal_api.db.subscription import SubscriptionFields, SubscriptionType
 from yubal_api.schemas.subscriptions import (
     SubscriptionCreate,
     SubscriptionListResponse,
@@ -70,7 +71,8 @@ def update_subscription(
     service: SubscriptionServiceDep,
 ) -> SubscriptionResponse:
     """Update a subscription."""
-    subscription = service.update(subscription_id, data.model_dump(exclude_unset=True))
+    fields = cast(SubscriptionFields, data.model_dump(exclude_unset=True))
+    subscription = service.update(subscription_id, fields)
     return SubscriptionResponse.model_validate(subscription)
 
 

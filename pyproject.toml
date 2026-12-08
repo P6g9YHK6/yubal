@@ -8,8 +8,6 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 yubal = { workspace = true }
-# pinned for the get_artist promo carousel fix (sigma67/ytmusicapi#1031), drop once released
-ytmusicapi = { git = "https://github.com/sigma67/ytmusicapi", rev = "86fcd17ee3ff0d19bc807558d4e1a637df395143" }
 
 [dependency-groups]
 dev = [
@@ -35,3 +33,4 @@ quote-style = "double"
 [tool.pytest.ini_options]
 testpaths = ["packages/*/tests"]
 addopts = "--tb=short --disable-socket"
+asyncio_default_fixture_loop_scope = "function"
