@@ -23,7 +23,7 @@
     "@tanstack/react-router": "^1.170.46",
     "cron-parser": "^5.10.7",
     "lucide-react": "^0.577.0",
-    "motion": "^12.43.0",
+    "motion": "^15.0.1",
     "openapi-fetch": "0.17.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
