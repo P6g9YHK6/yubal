@@ -83,6 +83,24 @@ def _has_same_tracks(m3u_path: Path, track_paths: list[Path]) -> bool:
     return existing == {_relative_track_path(p, m3u_path.parent) for p in track_paths}
 
 
+def _existing_entries(m3u_path: Path, skip: set[str]) -> list[str]:
+    """Return the #EXTINF and path lines of an M3U, minus the paths in skip."""
+    try:
+        lines = m3u_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    entries: list[str] = []
+    extinf: str | None = None
+    for line in lines:
+        if line.startswith("#EXTINF:"):
+            extinf = line
+        elif line and not line.startswith("#"):
+            if line not in skip:
+                entries.extend([extinf, line] if extinf else [line])
+            extinf = None
+    return entries
+
+
 def resolve_playlist_stem(
     playlists_dir: Path,
     playlist_name: str,
@@ -179,6 +197,7 @@ def write_m3u(
     tracks: list[tuple[TrackMetadata, Path]],
     *,
     ascii_filenames: bool = False,
+    keep_existing: bool = False,
 ) -> Path:
     """Write an M3U playlist file to the Playlists folder.
 
@@ -194,6 +213,8 @@ def write_m3u(
             appended to the filename on a name clash).
         tracks: List of tuples containing (TrackMetadata, file_path) for each track.
         ascii_filenames: If True, transliterate unicode to ASCII in filenames.
+        keep_existing: Keep the entries already in the file after the given
+            tracks, for a sync that only went through part of the content.
 
     Returns:
         Path to the written M3U file.
@@ -220,6 +241,10 @@ def write_m3u(
 
     # Generate and write content
     content = generate_m3u(tracks, m3u_path, playlist_name, playlist_id)
+    if keep_existing:
+        new = {_relative_track_path(path, m3u_path.parent) for _, path in tracks}
+        if kept := _existing_entries(m3u_path, new):
+            content += "\n".join(kept) + "\n"
     m3u_path.write_text(content, encoding="utf-8")
 
     return m3u_path

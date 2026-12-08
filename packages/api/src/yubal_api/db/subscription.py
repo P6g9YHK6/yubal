@@ -23,6 +23,7 @@ class SubscriptionFields(TypedDict, total=False):
     thumbnail_url: str | None
     last_synced_at: datetime
     change_rate: float
+    snapshot: str | None
 
 
 class Subscription(SQLModel, table=True):
@@ -41,3 +42,5 @@ class Subscription(SQLModel, table=True):
     last_synced_at: datetime | None = Field(default=None)
     # New tracks per sync, a moving average used to order the queue
     change_rate: float | None = Field(default=None)
+    # What the last sync saw, so the scheduler can skip it while unchanged
+    snapshot: str | None = Field(default=None)

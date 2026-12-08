@@ -277,9 +277,13 @@ class TestFailedTracksSummary:
 
 
 class TestLearnsChangeRate:
-    def _executor(self, tmp_path: Any, old_rate: float | None) -> tuple[Any, Any]:
+    def _executor(
+        self, tmp_path: Any, old_rate: float | None, **job: Any
+    ) -> tuple[Any, Any]:
         store = MagicMock()
-        store.get.return_value = Job(id="j", url="https://x", change_rate=old_rate)
+        store.get.return_value = Job(
+            id="j", url="https://x", change_rate=old_rate, **job
+        )
         subscriptions = MagicMock()
         executor = JobExecutor(
             job_store=store, base_path=tmp_path, subscription_service=subscriptions
@@ -299,7 +303,12 @@ class TestLearnsChangeRate:
 
         subscriptions.update.assert_called_once_with(
             sub_id,
-            {"name": "Liked Music", "thumbnail_url": None, "change_rate": 7.0},
+            {
+                "snapshot": None,
+                "name": "Liked Music",
+                "thumbnail_url": None,
+                "change_rate": 7.0,
+            },
         )
 
     def test_first_measure(self, tmp_path: Any) -> None:
@@ -309,4 +318,39 @@ class TestLearnsChangeRate:
             "j", uuid4(), SyncResult(success=True, download_stats=PhaseStats(success=4))
         )
 
-        assert subscriptions.update.call_args.args[1] == {"change_rate": 4.0}
+        assert subscriptions.update.call_args.args[1] == {
+            "snapshot": None,
+            "change_rate": 4.0,
+        }
+
+    def test_first_sync_is_not_a_rate(self, tmp_path: Any) -> None:
+        executor, subscriptions = self._executor(tmp_path, None, first_sync=True)
+
+        executor._update_subscription(
+            "j",
+            uuid4(),
+            SyncResult(
+                success=True, download_stats=PhaseStats(success=362), snapshot="s"
+            ),
+        )
+
+        assert subscriptions.update.call_args.args[1] == {"snapshot": "s"}
+
+
+class TestSnapshotFor:
+    def _executor(self, tmp_path: Any, source: JobSource) -> Any:
+        store = MagicMock()
+        store.get.return_value = Job(id="j", url="https://x", source=source)
+        subscriptions = MagicMock()
+        subscriptions.get.return_value = MagicMock(snapshot="abc")
+        return JobExecutor(
+            job_store=store, base_path=tmp_path, subscription_service=subscriptions
+        )
+
+    def test_scheduled_job_gets_the_snapshot(self, tmp_path: Any) -> None:
+        executor = self._executor(tmp_path, JobSource.SCHEDULER)
+        assert executor._snapshot_for("j", uuid4()) == "abc"
+
+    def test_manual_job_checks_everything(self, tmp_path: Any) -> None:
+        executor = self._executor(tmp_path, JobSource.MANUAL)
+        assert executor._snapshot_for("j", uuid4()) is None

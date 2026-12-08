@@ -1,13 +1,13 @@
 """Which queued job should run next.
 
 Jobs added by hand go first, then subscriptions that were never synced,
-then whatever most likely has new songs waiting: how many new tracks a
-subscription brought per sync (learned, see next_rate) times the hours since
-its last sync. That score keeps growing while a job waits, and a job pending
-for more than STARVED_AFTER is moved up with the new ones, so nothing waits
-forever behind a stream of busier subscriptions. Within the new tier the same
-score still decides, so Liked Music doesn't fall back to plain FIFO behind a
-backlog of artists.
+then the rest. Within each of those tiers the kind decides first: Liked Music
+and the personal mixes, then playlists, then artists, then albums. Only then
+does the score: how many new tracks a subscription brought per sync (learned,
+see next_rate) times the hours since its last sync. That score keeps growing
+while a job waits, and a job pending for more than STARVED_AFTER is moved up
+with the new ones, so nothing waits forever behind a stream of busier
+subscriptions.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -62,6 +62,7 @@ class Tier(IntEnum):
 
 class Priority(NamedTuple):
     tier: Tier
+    rank: int  # -Kind, so personal ranks highest
     score: float
 
 
@@ -82,7 +83,11 @@ def kind_of(url: str) -> Kind:
 
 
 def next_rate(old: float | None, new_tracks: int) -> float:
-    """Fold the tracks one sync brought into the running average."""
+    """Fold the tracks one sync brought into the running average.
+
+    Not called for a first sync, that one brings everything and says nothing
+    about how often new tracks show up.
+    """
     if old is None:
         return float(new_tracks)
     return (1 - RATE_WEIGHT) * old + RATE_WEIGHT * new_tracks
@@ -93,8 +98,7 @@ def _as_utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
-def _score(url: str, rate: float | None, since: datetime, now: datetime) -> float:
-    kind = kind_of(url)
+def _score(kind: Kind, rate: float | None, since: datetime, now: datetime) -> float:
     rate = max(_SEED_RATE[kind] if rate is None else rate, _RATE_FLOOR[kind])
     hours = (_as_utc(now) - _as_utc(since)).total_seconds() / 3600
     return rate * max(hours, 0.0)
@@ -102,17 +106,19 @@ def _score(url: str, rate: float | None, since: datetime, now: datetime) -> floa
 
 def job_priority(job: Job, now: datetime) -> Priority:
     if job.source == JobSource.MANUAL:
-        return Priority(Tier.MANUAL, 0.0)
+        return Priority(Tier.MANUAL, 0, 0.0)
+    kind = kind_of(job.url)
     since = job.waiting_since or job.created_at
-    score = _score(job.url, job.change_rate, since, now)
+    score = _score(kind, job.change_rate, since, now)
     if job.first_sync or _as_utc(now) - _as_utc(job.created_at) > STARVED_AFTER:
-        return Priority(Tier.NEW, score)
-    return Priority(Tier.SCORED, score)
+        return Priority(Tier.NEW, -kind, score)
+    return Priority(Tier.SCORED, -kind, score)
 
 
 def subscription_priority(subscription: Subscription, now: datetime) -> Priority:
+    kind = kind_of(subscription.url)
     since = subscription.last_synced_at or subscription.created_at
-    score = _score(subscription.url, subscription.change_rate, since, now)
+    score = _score(kind, subscription.change_rate, since, now)
     if subscription.last_synced_at is None:
-        return Priority(Tier.NEW, score)
-    return Priority(Tier.SCORED, score)
+        return Priority(Tier.NEW, -kind, score)
+    return Priority(Tier.SCORED, -kind, score)

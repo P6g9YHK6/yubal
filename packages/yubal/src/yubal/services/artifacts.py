@@ -50,6 +50,7 @@ class PlaylistArtifactsProtocol(Protocol):
         save_cover: bool = True,
         skip_album_m3u: bool = True,
         skip_playlist_m3u: bool = False,
+        keep_existing_m3u: bool = False,
     ) -> ArtifactPaths:
         """Generate playlist artifacts (M3U file and cover image)."""
         ...
@@ -102,6 +103,7 @@ class PlaylistArtifactsService:
         save_cover: bool = True,
         skip_album_m3u: bool = True,
         skip_playlist_m3u: bool = False,
+        keep_existing_m3u: bool = False,
     ) -> ArtifactPaths:
         """Generate playlist artifacts (M3U file and cover image) from downloads.
 
@@ -128,6 +130,8 @@ class PlaylistArtifactsService:
             skip_album_m3u: Skip M3U generation for album playlists
                 (they already have their own folder structure).
             skip_playlist_m3u: Skip M3U generation for regular playlists.
+            keep_existing_m3u: Keep the tracks already in the M3U after the
+                ones in results, when results only cover part of the content.
 
         Returns:
             ArtifactPaths with m3u and cover paths. Either may be None if
@@ -147,6 +151,7 @@ class PlaylistArtifactsService:
                 results=results,
                 skip_album_m3u=skip_album_m3u,
                 skip_playlist_m3u=skip_playlist_m3u,
+                keep_existing=keep_existing_m3u,
             )
 
         # Save playlist cover, named like the M3U so players pair them
@@ -258,6 +263,7 @@ class PlaylistArtifactsService:
         results: list[DownloadResult],
         skip_album_m3u: bool,
         skip_playlist_m3u: bool = False,
+        keep_existing: bool = False,
     ) -> Path | None:
         """Generate M3U playlist file if appropriate for this content type.
 
@@ -272,6 +278,7 @@ class PlaylistArtifactsService:
             results: Download results to include in M3U.
             skip_album_m3u: Whether to skip M3U generation for albums.
             skip_playlist_m3u: Whether to skip M3U generation for playlists.
+            keep_existing: Keep the entries already in the M3U after these.
 
         Returns:
             Path to generated M3U file, or None if skipped/failed/no tracks.
@@ -302,6 +309,7 @@ class PlaylistArtifactsService:
             playlist_info.playlist_id,
             tracks,
             ascii_filenames=self._ascii_filenames,
+            keep_existing=keep_existing,
         )
         logger.info(
             "Generated M3U playlist: '%s'",

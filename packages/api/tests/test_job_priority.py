@@ -92,7 +92,33 @@ class TestJobPriority:
         assert job_priority(liked, NOW) > job_priority(artist, NOW)
         assert job_priority(first, NOW) > job_priority(album, NOW)
 
-    def test_learned_rate_beats_kind(self) -> None:
+    def test_kind_beats_score(self) -> None:
+        playlist = _job(f"{PLAYLIST}PLx", waiting_since=NOW - timedelta(hours=1))
+        artist = _job(
+            "https://music.youtube.com/channel/UC8yu6IvCtH_4AuVSmyLuw1Q",
+            waiting_since=NOW - timedelta(days=2),
+            change_rate=362,
+        )
+        album = _job(f"{PLAYLIST}OLAK5uy_x", waiting_since=NOW - timedelta(days=2))
+        liked = _job(f"{PLAYLIST}LM", waiting_since=NOW - timedelta(minutes=1))
+
+        assert job_priority(artist, NOW).score > job_priority(playlist, NOW).score
+        assert (
+            job_priority(liked, NOW)
+            > job_priority(playlist, NOW)
+            > job_priority(artist, NOW)
+            > job_priority(album, NOW)
+        )
+
+    def test_tier_beats_kind(self) -> None:
+        playlist = _job(f"{PLAYLIST}PLx", waiting_since=NOW - timedelta(days=2))
+        starved_album = _job(
+            f"{PLAYLIST}OLAK5uy_x", created_at=NOW - timedelta(hours=73)
+        )
+
+        assert job_priority(starved_album, NOW) > job_priority(playlist, NOW)
+
+    def test_learned_rate(self) -> None:
         day = NOW - timedelta(hours=24)
         busy = _job(f"{PLAYLIST}PLbusy", waiting_since=day, change_rate=20)
         quiet = _job(f"{PLAYLIST}PLquiet", waiting_since=day, change_rate=0)

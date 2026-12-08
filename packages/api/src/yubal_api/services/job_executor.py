@@ -314,6 +314,7 @@ class JobExecutor:
                     on_progress,
                     cancel_token,
                     max_items,
+                    self._snapshot_for(job_id, subscription_id),
                 )
 
                 # Handle result (cancelled status already set by cancel_job API)
@@ -363,23 +364,43 @@ class JobExecutor:
             self._job_store.release_active(job_id)
             self._start_next_pending()
 
+    def _snapshot_for(self, job_id: str, subscription_id: UUID | None) -> str | None:
+        """The last sync's snapshot, for a scheduled job only.
+
+        A sync started by hand checks everything, which also brings back a
+        file deleted from disk while its playlist didn't change.
+        """
+        job = self._job_store.get(job_id)
+        if (
+            job is None
+            or job.source != JobSource.SCHEDULER
+            or subscription_id is None
+            or self._subscription_service is None
+        ):
+            return None
+        try:
+            return self._subscription_service.get(subscription_id).snapshot
+        except Exception:
+            logger.exception("Could not read the snapshot of %s", subscription_id)
+            return None
+
     def _update_subscription(
         self, job_id: str, subscription_id: UUID, result: SyncResult
     ) -> None:
-        """Store the latest name and art, and how many new tracks it brought."""
+        """Store the latest name and art, the new tracks rate and the snapshot."""
         assert self._subscription_service is not None
-        fields: SubscriptionFields = {}
+        fields: SubscriptionFields = {"snapshot": result.snapshot}
         # Latest info from YouTube Music
         if result.content_info and result.content_info.title:
             fields["name"] = result.content_info.title
             fields["thumbnail_url"] = result.content_info.thumbnail_url
-        if result.download_stats:
-            job = self._job_store.get(job_id)
+        job = self._job_store.get(job_id)
+        # A first sync brings everything, it says nothing about new tracks
+        if result.download_stats and job and not job.first_sync:
             fields["change_rate"] = next_rate(
-                job.change_rate if job else None, result.download_stats.success
+                job.change_rate, result.download_stats.success
             )
-        if fields:
-            self._subscription_service.update(subscription_id, fields)
+        self._subscription_service.update(subscription_id, fields)
 
     @staticmethod
     def _log_failed_tracks(url: str, result: SyncResult) -> None:

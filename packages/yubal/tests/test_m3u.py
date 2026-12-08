@@ -176,6 +176,62 @@ class TestGenerateM3U:
 class TestWriteM3U:
     """Tests for write_m3u function."""
 
+    def test_keep_existing_puts_new_tracks_first(
+        self,
+        sample_track: TrackMetadata,
+        sample_track_multiple_artists: TrackMetadata,
+        tmp_path: Path,
+    ) -> None:
+        """Should list the new tracks, then the ones already in the file."""
+        old = tmp_path / "Radiohead" / "1997 - OK Computer" / "01 - Airbag.opus"
+        new = tmp_path / "Coldplay" / "2000 - Parachutes" / "03 - Sparks.opus"
+        write_m3u(tmp_path, "Mix", "PLtest12345678", [(sample_track, old)])
+
+        m3u_path = write_m3u(
+            tmp_path,
+            "Mix",
+            "PLtest12345678",
+            [(sample_track_multiple_artists, new), (sample_track, old)],
+            keep_existing=True,
+        )
+
+        lines = m3u_path.read_text(encoding="utf-8").splitlines()
+        assert lines[3:] == [
+            "#EXTINF:-1,Coldplay / Guest Artist - Sparks",
+            "../Coldplay/2000 - Parachutes/03 - Sparks.opus",
+            "#EXTINF:-1,Radiohead - Airbag",
+            "../Radiohead/1997 - OK Computer/01 - Airbag.opus",
+        ]
+
+    def test_keep_existing_keeps_old_entries(
+        self,
+        sample_track: TrackMetadata,
+        sample_track_multiple_artists: TrackMetadata,
+        tmp_path: Path,
+    ) -> None:
+        """Entries missing from the new tracks stay, after them."""
+        old = tmp_path / "Radiohead" / "1997 - OK Computer" / "01 - Airbag.opus"
+        new = tmp_path / "Coldplay" / "2000 - Parachutes" / "03 - Sparks.opus"
+        write_m3u(tmp_path, "Mix", "PLtest12345678", [(sample_track, old)])
+
+        m3u_path = write_m3u(
+            tmp_path,
+            "Mix",
+            "PLtest12345678",
+            [(sample_track_multiple_artists, new)],
+            keep_existing=True,
+        )
+
+        paths = [
+            line
+            for line in m3u_path.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("#")
+        ]
+        assert paths == [
+            "../Coldplay/2000 - Parachutes/03 - Sparks.opus",
+            "../Radiohead/1997 - OK Computer/01 - Airbag.opus",
+        ]
+
     def test_creates_playlists_directory(
         self, sample_track: TrackMetadata, tmp_path: Path
     ) -> None:

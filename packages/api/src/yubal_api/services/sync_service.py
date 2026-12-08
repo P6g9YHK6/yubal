@@ -5,6 +5,8 @@ translating yubal's progress model to the API's job progress system.
 Handles playlists, albums, and single tracks.
 """
 
+import hashlib
+import json
 import logging
 import os
 from collections.abc import Callable
@@ -22,16 +24,21 @@ from yubal import (
     PlaylistDownloadConfig,
     PlaylistProgress,
     TrackMetadata,
+    YubalError,
     create_playlist_downloader,
     is_artist_url,
+    parse_playlist_id,
 )
 from yubal.client import YTMusicClient
+from yubal.lib.m3u import is_album_playlist_id
 from yubal.models.enums import ContentKind, SkipReason
 from yubal.models.results import DownloadResult, get_audio_bitrate
 from yubal.models.track import PlaylistInfo
-from yubal.models.ytmusic import ArtistDiscography
+from yubal.models.ytmusic import ArtistDiscography, Playlist
 from yubal.services.artifacts import PlaylistArtifactsService
+from yubal.services.extractor import _get_square_thumbnail
 from yubal.services.playlist_download_service import PlaylistDownloadService
+from yubal.utils.url import parse_video_id
 
 from yubal_api.domain.enums import ProgressStep
 from yubal_api.domain.job import ContentInfo
@@ -112,6 +119,9 @@ class SyncResult:
         destination: Path to the directory containing downloaded files.
         error: Error message if the operation failed.
         failed_tracks: "Artist - Title: reason" for each track that failed.
+        snapshot: What the content looked like after this sync, for the next
+            one to tell whether anything changed. None when something failed,
+            so the next sync checks everything again.
     """
 
     success: bool
@@ -120,6 +130,7 @@ class SyncResult:
     destination: str | None = None
     error: str | None = None
     failed_tracks: list[str] = field(default_factory=list)
+    snapshot: str | None = None
 
 
 def _failed_tracks(results: list[DownloadResult]) -> list[str]:
@@ -310,6 +321,7 @@ class SyncService:
         on_progress: ProgressCallback | None,
         cancel_token: CancelToken,
         max_items: int | None = None,
+        snapshot: str | None = None,
     ) -> SyncResult:
         """Execute the full extraction and download workflow.
 
@@ -323,6 +335,8 @@ class SyncService:
             on_progress: Optional callback for progress updates.
             cancel_token: Token for cooperative cancellation.
             max_items: Maximum number of tracks to download (None for all).
+            snapshot: The previous sync's snapshot. What it says is unchanged
+                is skipped, None checks everything.
 
         Returns:
             SyncResult with operation outcome and metadata.
@@ -333,6 +347,7 @@ class SyncService:
             on_progress=on_progress,
             cancel_token=cancel_token,
             max_items=max_items,
+            snapshot=snapshot,
             base_path=self.base_path,
             codec=self._codec,
             audio_format=self.audio_format,
@@ -356,6 +371,54 @@ class SyncService:
 
 
 # -----------------------------------------------------------------------------
+# Snapshots
+# -----------------------------------------------------------------------------
+
+
+class _PrefetchClient(YTMusicClient):
+    """Client that hands the playlist it last fetched out once more.
+
+    The playlist is read first to tell whether it changed, then again by the
+    extractor. Kept here rather than in YTMusicClient, whose long-lived
+    instances would keep serving a stale playlist.
+    """
+
+    _last: tuple[str, Playlist] | None = None
+
+    def get_playlist(self, playlist_id: str) -> Playlist:
+        if self._last is not None and self._last[0] == playlist_id:
+            playlist = self._last[1]
+            self._last = None
+            return playlist
+        playlist = super().get_playlist(playlist_id)
+        self._last = (playlist_id, playlist)
+        return playlist
+
+
+def _playlist_snapshot(video_ids: list[str], settings: str) -> str:
+    """Hash of a playlist's tracks in order and the settings that shape them."""
+    return hashlib.sha256("\n".join([settings, *video_ids]).encode()).hexdigest()
+
+
+def _artist_snapshot(settings: str, releases: list[str]) -> str:
+    """The settings, then the releases synced without a failure."""
+    return json.dumps([settings, *releases])
+
+
+def _known_releases(snapshot: str | None, settings: str) -> set[str] | None:
+    """Releases the last sync went through, None if unknown or settings changed."""
+    if snapshot is None:
+        return None
+    try:
+        saved = json.loads(snapshot)
+    except ValueError:
+        return None
+    if not isinstance(saved, list) or not saved or saved[0] != settings:
+        return None
+    return set(saved[1:])
+
+
+# -----------------------------------------------------------------------------
 # Workflow Implementation
 # -----------------------------------------------------------------------------
 
@@ -374,6 +437,7 @@ class _WorkflowBase:
     on_progress: ProgressCallback | None
     cancel_token: CancelToken
     max_items: int | None
+    snapshot: str | None
     base_path: Path
     codec: AudioCodec
     audio_format: str
@@ -484,6 +548,36 @@ class _WorkflowBase:
 
         return None
 
+    def _settings_key(self) -> str:
+        """Settings that change what a sync writes, part of the snapshot."""
+        return repr(
+            (
+                self.audio_format,
+                self.audio_quality,
+                self.max_items,
+                self.fetch_lyrics,
+                self.apply_replaygain,
+                self.ascii_filenames,
+                self.download_ugc,
+                self.playlist_m3u,
+                self.album_m3u,
+                self.artist_m3u,
+                self.liked_playlist_prefix,
+            )
+        )
+
+    def _unchanged(self, content_info: ContentInfo, snapshot: str) -> SyncResult:
+        """Result for content that hasn't changed since the last sync."""
+        self.content_info = content_info
+        logger.info("%s unchanged since last sync, skipped", content_info.title)
+        self._emit(ProgressStep.COMPLETED, "Unchanged since last sync", 100.0)
+        return SyncResult(
+            success=True,
+            content_info=content_info,
+            download_stats=PhaseStats(),
+            snapshot=snapshot,
+        )
+
     def _emit(
         self,
         step: ProgressStep,
@@ -507,14 +601,60 @@ class _SyncWorkflow(_WorkflowBase):
 
     def _run_download_workflow(self) -> SyncResult:
         """Execute the download workflow phases."""
-        downloader = self._create_downloader(self.max_items)
-
         self._emit(ProgressStep.FETCHING_INFO, "Starting...", 0.0)
 
+        playlist_id = self._playlist_id()
+        if playlist_id is None:
+            downloader = self._create_downloader(self.max_items)
+            for progress in downloader.download_playlist(self.url, self.cancel_token):
+                self._handle_progress(progress)
+            return self._build_result(downloader)
+
+        # One read of the playlist tells whether anything changed
+        client = _PrefetchClient(cookies_path=self.cookies_path)
+        playlist = client.get_playlist(playlist_id)
+        tracks = playlist.tracks[: self.max_items or None]
+        snapshot = _playlist_snapshot(
+            [track.video_id for track in tracks], self._settings_key()
+        )
+        if snapshot == self.snapshot:
+            return self._unchanged(
+                self._playlist_content_info(playlist_id, playlist, len(tracks)),
+                snapshot,
+            )
+
+        downloader = self._create_downloader(self.max_items, client=client)
         for progress in downloader.download_playlist(self.url, self.cancel_token):
             self._handle_progress(progress)
+        result = self._build_result(downloader)
+        if result.success and not result.failed_tracks:
+            result.snapshot = snapshot
+        return result
 
-        return self._build_result(downloader)
+    def _playlist_id(self) -> str | None:
+        """The playlist behind the URL, None for a single track."""
+        if parse_video_id(self.url):
+            return None
+        try:
+            return parse_playlist_id(self.url)
+        except YubalError:
+            return None
+
+    def _playlist_content_info(
+        self, playlist_id: str, playlist: Playlist, track_count: int
+    ) -> ContentInfo:
+        return ContentInfo(
+            title=playlist.title or "Unknown",
+            artist=playlist.author.name if playlist.author else "Unknown Artist",
+            track_count=track_count,
+            playlist_id=playlist_id,
+            url=self.url,
+            thumbnail_url=_get_square_thumbnail(playlist.thumbnails),
+            audio_codec=self.audio_format.upper(),
+            kind=ContentKind.ALBUM
+            if is_album_playlist_id(playlist_id)
+            else ContentKind.PLAYLIST,
+        )
 
     def _handle_progress(self, progress: PlaylistProgress) -> None:
         """Route progress update to appropriate phase handler."""
@@ -736,6 +876,11 @@ class _ArtistSyncWorkflow(_WorkflowBase):
 
     The only playlist file is the one for the whole discography. A file per
     release would flood players, more than half of them being one track singles.
+
+    The snapshot lists the releases that went through without a failure.
+    Only releases missing from it are opened, and their tracks go on top of
+    the existing playlist file. With max_items the budget spans the whole
+    discography, so any new release means a full sync again.
     """
 
     # Workflow state
@@ -776,23 +921,49 @@ class _ArtistSyncWorkflow(_WorkflowBase):
                 error="No albums found for artist",
             )
 
-        return self._download_discography(client, album_browse_ids)
+        settings = self._settings_key()
+        known = _known_releases(self.snapshot, settings)
+        if known is None:
+            return self._download_discography(client, album_browse_ids, settings)
+
+        new = [browse_id for browse_id in album_browse_ids if browse_id not in known]
+        kept = [browse_id for browse_id in album_browse_ids if browse_id in known]
+        if not new:
+            return self._unchanged(self.content_info, _artist_snapshot(settings, kept))
+        if self.max_items is not None:
+            return self._download_discography(client, album_browse_ids, settings)
+        return self._download_discography(client, new, settings, kept=kept)
 
     def _download_discography(
-        self, client: YTMusicClient, album_browse_ids: list[str]
+        self,
+        client: YTMusicClient,
+        album_browse_ids: list[str],
+        settings: str,
+        *,
+        kept: list[str] | None = None,
     ) -> SyncResult:
+        """Download the given releases.
+
+        Args:
+            kept: Releases already synced and left out of this run. When set,
+                the playlist file keeps their tracks after the new ones.
+        """
         total_albums = len(album_browse_ids)
         stats_list: list[PhaseStats] = []
         destinations: list[str] = []
         all_results: list[DownloadResult] = []
         total_tracks = 0
         remaining_budget = self.max_items  # None means unlimited
+        # Releases that went through without a failure, for the snapshot
+        done: set[str] = set()
 
         for index, album_browse_id in enumerate(album_browse_ids):
             if remaining_budget is not None and remaining_budget <= 0:
                 logger.info(
                     "max_items (%s) reached, skipping remaining albums", self.max_items
                 )
+                # Left out on purpose, not worth a full sync next time
+                done.update(album_browse_ids[index:])
                 break
 
             try:
@@ -807,6 +978,7 @@ class _ArtistSyncWorkflow(_WorkflowBase):
                     album_browse_id,
                     album.title,
                 )
+                done.add(album_browse_id)
                 continue
 
             album_url = (
@@ -819,8 +991,11 @@ class _ArtistSyncWorkflow(_WorkflowBase):
 
             result = downloader.get_result()
             if result is None:
+                done.add(album_browse_id)
                 continue
 
+            if not _failed_tracks(result.download_results):
+                done.add(album_browse_id)
             stats_list.append(result.download_stats)
             all_results.extend(result.download_results)
             album_track_count = len(result.download_results)
@@ -834,7 +1009,7 @@ class _ArtistSyncWorkflow(_WorkflowBase):
         self._finalize_content_info(total_tracks)
 
         assert self.discography is not None  # set in _run_download_workflow
-        self._write_artist_artifacts(all_results)
+        self._write_artist_artifacts(all_results, keep_existing=kept is not None)
         self._emit(
             ProgressStep.COMPLETED,
             f"Sync complete: {self.discography.name} ({total_albums} albums)",
@@ -847,13 +1022,24 @@ class _ArtistSyncWorkflow(_WorkflowBase):
             download_stats=_merge_phase_stats(stats_list),
             destination=self._combine_destinations(destinations),
             failed_tracks=_failed_tracks(all_results),
+            snapshot=_artist_snapshot(
+                settings,
+                [
+                    browse_id
+                    for browse_id in self.discography.album_browse_ids
+                    if browse_id in done or browse_id in (kept or ())
+                ],
+            ),
         )
 
-    def _write_artist_artifacts(self, results: list[DownloadResult]) -> None:
+    def _write_artist_artifacts(
+        self, results: list[DownloadResult], *, keep_existing: bool = False
+    ) -> None:
         """Write one M3U and cover covering the whole discography.
 
         Goes through the same artifacts service playlists use, so turning
         the M3U off still saves the cover, exactly like a playlist.
+        keep_existing keeps what the M3U already lists after these results.
         """
         if self.discography is None or self.content_info is None:
             return
@@ -864,7 +1050,11 @@ class _ArtistSyncWorkflow(_WorkflowBase):
             kind=ContentKind.ARTIST,
         )
         PlaylistArtifactsService(ascii_filenames=self.ascii_filenames).compose(
-            self.base_path, playlist_info, results, generate_m3u=self.artist_m3u
+            self.base_path,
+            playlist_info,
+            results,
+            generate_m3u=self.artist_m3u,
+            keep_existing_m3u=keep_existing,
         )
 
     def _handle_album_progress(

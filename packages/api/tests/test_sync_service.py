@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -488,3 +489,233 @@ class TestSyncServiceM3uToggles:
     def test_playlist_m3u_disabled(self, tmp_path: Path) -> None:
         config = self._config_for(tmp_path, playlist_m3u=False)
         assert config.skip_playlist_m3u is True
+
+
+class TestPlaylistSnapshot:
+    """A scheduled sync skips a playlist whose tracks haven't changed."""
+
+    URL = "https://music.youtube.com/playlist?list=PLabc"
+
+    def _run(
+        self, tmp_path: Path, video_ids: list[str], snapshot: str | None, result: Any
+    ) -> tuple[SyncResult, MagicMock]:
+        client = MagicMock()
+        client.get_playlist.return_value = MagicMock(
+            title="Road Trip",
+            author=None,
+            thumbnails=[],
+            tracks=[MagicMock(video_id=video_id) for video_id in video_ids],
+        )
+        downloader = MagicMock()
+        downloader.download_playlist.return_value = iter([])
+        downloader.get_result.return_value = result
+        with (
+            patch(
+                "yubal_api.services.sync_service._PrefetchClient",
+                return_value=client,
+            ),
+            patch(
+                "yubal_api.services.sync_service.PlaylistDownloadService",
+                return_value=downloader,
+            ),
+        ):
+            service = SyncService(base_path=tmp_path, audio_format="opus")
+            sync = service.run(self.URL, None, CancelToken(), snapshot=snapshot)
+        return sync, downloader
+
+    def test_unchanged_playlist_is_skipped(self, tmp_path: Path) -> None:
+        first, _ = self._run(
+            tmp_path, ["a", "b"], None, _make_download_result_object(2)
+        )
+        assert first.snapshot is not None
+
+        again, downloader = self._run(tmp_path, ["a", "b"], first.snapshot, None)
+
+        downloader.download_playlist.assert_not_called()
+        assert again.success is True
+        assert again.snapshot == first.snapshot
+        assert again.download_stats is not None
+        assert again.download_stats.success == 0
+        assert again.content_info is not None
+        assert again.content_info.title == "Road Trip"
+
+    def test_new_track_syncs(self, tmp_path: Path) -> None:
+        first, _ = self._run(
+            tmp_path, ["a", "b"], None, _make_download_result_object(2)
+        )
+
+        again, downloader = self._run(
+            tmp_path, ["c", "a", "b"], first.snapshot, _make_download_result_object(3)
+        )
+
+        downloader.download_playlist.assert_called_once()
+        assert again.snapshot not in (None, first.snapshot)
+
+    def test_settings_are_part_of_the_snapshot(self, tmp_path: Path) -> None:
+        first, _ = self._run(
+            tmp_path, ["a", "b"], None, _make_download_result_object(2)
+        )
+        client = MagicMock()
+        client.get_playlist.return_value = MagicMock(
+            title="Road Trip",
+            author=None,
+            thumbnails=[],
+            tracks=[MagicMock(video_id="a"), MagicMock(video_id="b")],
+        )
+        downloader = MagicMock()
+        downloader.download_playlist.return_value = iter([])
+        downloader.get_result.return_value = _make_download_result_object(2)
+        with (
+            patch(
+                "yubal_api.services.sync_service._PrefetchClient",
+                return_value=client,
+            ),
+            patch(
+                "yubal_api.services.sync_service.PlaylistDownloadService",
+                return_value=downloader,
+            ),
+        ):
+            service = SyncService(base_path=tmp_path, audio_format="mp3")
+            service.run(self.URL, None, CancelToken(), snapshot=first.snapshot)
+
+        downloader.download_playlist.assert_called_once()
+
+    def test_failed_track_leaves_no_snapshot(self, tmp_path: Path) -> None:
+        result = PlaylistDownloadResult(
+            playlist_info=PlaylistInfo(playlist_id="PLabc"),
+            download_results=[_make_download_result(DownloadStatus.FAILED)],
+        )
+
+        sync, _ = self._run(tmp_path, ["a"], None, result)
+
+        assert sync.success is True
+        assert sync.snapshot is None
+
+
+class TestArtistSnapshot:
+    """A scheduled artist sync only opens releases it hasn't synced yet."""
+
+    URL = "https://music.youtube.com/@Oasis"
+
+    @pytest.fixture(autouse=True)
+    def _no_cover_download(self) -> Iterator[None]:
+        with patch("yubal.services.artifacts.write_playlist_cover", return_value=None):
+            yield
+
+    def _run(
+        self,
+        tmp_path: Path,
+        releases: list[str],
+        snapshot: str | None,
+        results: list[PlaylistDownloadResult],
+        max_items: int | None = None,
+    ) -> tuple[SyncResult, MagicMock]:
+        client = MagicMock()
+        client.resolve_channel_id.return_value = "UCabcdefgh12345678"
+        client.get_artist_albums.return_value = ArtistDiscography(
+            name="Oasis", thumbnail_url=None, album_browse_ids=releases
+        )
+        client.get_album.side_effect = lambda browse_id: _make_album(
+            browse_id, f"OLAK5uy_{browse_id}"
+        )
+        downloader = MagicMock()
+        downloader.download_playlist.return_value = iter([])
+        downloader.get_result.side_effect = results
+        with (
+            patch("yubal_api.services.sync_service.YTMusicClient", return_value=client),
+            patch(
+                "yubal_api.services.sync_service.PlaylistDownloadService",
+                return_value=downloader,
+            ),
+        ):
+            service = SyncService(base_path=tmp_path, audio_format="opus")
+            sync = service.run(
+                self.URL, None, CancelToken(), max_items=max_items, snapshot=snapshot
+            )
+        return sync, client
+
+    def _song(self, tmp_path: Path, name: str) -> PlaylistDownloadResult:
+        return PlaylistDownloadResult(
+            playlist_info=PlaylistInfo(playlist_id=name),
+            download_results=[
+                DownloadResult(
+                    track=_make_download_result().track,
+                    status=DownloadStatus.SUCCESS,
+                    output_path=tmp_path / "Oasis" / name / "01 - Song.opus",
+                )
+            ],
+        )
+
+    def test_unchanged_artist_opens_no_release(self, tmp_path: Path) -> None:
+        done = [_make_download_result_object(1)] * 2
+        first, _ = self._run(tmp_path, ["MPREb_1", "MPREb_2"], None, done)
+
+        again, client = self._run(tmp_path, ["MPREb_1", "MPREb_2"], first.snapshot, [])
+
+        client.get_album.assert_not_called()
+        assert again.success is True
+        assert again.snapshot == first.snapshot
+
+    def test_only_new_release_is_opened(self, tmp_path: Path) -> None:
+        first, _ = self._run(
+            tmp_path,
+            ["MPREb_1"],
+            None,
+            [self._song(tmp_path, "One")],
+        )
+
+        again, client = self._run(
+            tmp_path,
+            ["MPREb_2", "MPREb_1"],
+            first.snapshot,
+            [self._song(tmp_path, "Two")],
+        )
+
+        assert [c.args[0] for c in client.get_album.call_args_list] == ["MPREb_2"]
+        m3u = (tmp_path / "_Playlists" / "Oasis (Discography).m3u").read_text()
+        paths = [line for line in m3u.splitlines() if not line.startswith("#")]
+        assert paths == [
+            "../Oasis/Two/01 - Song.opus",
+            "../Oasis/One/01 - Song.opus",
+        ]
+        unchanged, client = self._run(
+            tmp_path, ["MPREb_2", "MPREb_1"], again.snapshot, []
+        )
+        client.get_album.assert_not_called()
+        assert unchanged.snapshot == again.snapshot
+
+    def test_failed_release_is_retried(self, tmp_path: Path) -> None:
+        failed = PlaylistDownloadResult(
+            playlist_info=PlaylistInfo(playlist_id="pl2"),
+            download_results=[_make_download_result(DownloadStatus.FAILED)],
+        )
+        first, _ = self._run(
+            tmp_path,
+            ["MPREb_1", "MPREb_2"],
+            None,
+            [_make_download_result_object(1), failed],
+        )
+
+        _, client = self._run(
+            tmp_path,
+            ["MPREb_1", "MPREb_2"],
+            first.snapshot,
+            [_make_download_result_object(1)],
+        )
+
+        assert [c.args[0] for c in client.get_album.call_args_list] == ["MPREb_2"]
+
+    def test_max_items_syncs_everything_on_change(self, tmp_path: Path) -> None:
+        first, _ = self._run(
+            tmp_path, ["MPREb_1"], None, [_make_download_result_object(1)], 10
+        )
+
+        _, client = self._run(
+            tmp_path,
+            ["MPREb_2", "MPREb_1"],
+            first.snapshot,
+            [_make_download_result_object(1)] * 2,
+            10,
+        )
+
+        assert client.get_album.call_count == 2
