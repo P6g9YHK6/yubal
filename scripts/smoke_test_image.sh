@@ -8,11 +8,12 @@ set -euo pipefail
 image=${1:?usage: $0 IMAGE}
 name=yubal-smoke-$$
 port=${SMOKE_PORT:-18000}
-data=$(mktemp -d)
 
+# Volumes, not bind mounts: the entrypoint chowns them to PUID, which the
+# host user may then be unable to delete
 cleanup() {
     docker rm -f "$name" >/dev/null 2>&1 || true
-    rm -rf "$data"
+    docker volume rm "$name-config" "$name-data" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -23,11 +24,8 @@ fail() {
     exit 1
 }
 
-mkdir -p "$data/config" "$data/data"
-chmod -R 777 "$data"
-
 docker run -d --name "$name" -p "$port:8000" \
-    -v "$data/config:/app/config" -v "$data/data:/app/data" \
+    -v "$name-config:/app/config" -v "$name-data:/app/data" \
     "$image" >/dev/null
 
 echo "waiting for /api/health"
