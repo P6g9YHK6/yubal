@@ -266,6 +266,45 @@ class TestGetPlaylist:
         assert len(playlist.tracks) == 1
         assert playlist.tracks[0].artists == []
 
+    @patch("yubal.client.time.sleep")
+    def test_retries_malformed_response(self, mock_sleep: MagicMock) -> None:
+        mock_ytm = MagicMock()
+        mock_ytm.get_playlist.side_effect = [
+            KeyError("contents"),
+            {"title": "Album", "tracks": []},
+        ]
+        client = YTMusicClient(ytmusic=mock_ytm)
+
+        playlist = client.get_playlist("OLAK5uy_test")
+
+        assert playlist.title == "Album"
+        assert mock_ytm.get_playlist.call_count == 2
+        mock_sleep.assert_called_once()
+
+    @patch("yubal.client.time.sleep")
+    def test_raises_not_found_after_retries(self, mock_sleep: MagicMock) -> None:
+        mock_ytm = MagicMock()
+        mock_ytm.get_playlist.side_effect = KeyError("contents")
+        client = YTMusicClient(ytmusic=mock_ytm)
+
+        with pytest.raises(PlaylistNotFoundError, match="malformed"):
+            client.get_playlist("OLAK5uy_test")
+
+        assert mock_ytm.get_playlist.call_count == 3
+        assert mock_sleep.call_count == 2
+
+    @patch("yubal.client.time.sleep")
+    def test_does_not_retry_sign_in_page(self, mock_sleep: MagicMock) -> None:
+        mock_ytm = MagicMock()
+        mock_ytm.get_playlist.side_effect = KeyError("Sign in")
+        client = YTMusicClient(ytmusic=mock_ytm)
+
+        with pytest.raises(AuthenticationRequiredError):
+            client.get_playlist("OLAK5uy_test")
+
+        assert mock_ytm.get_playlist.call_count == 1
+        mock_sleep.assert_not_called()
+
 
 class TestLikedMusic:
     """Tests for the Liked Music (LM) pseudo-playlist."""
