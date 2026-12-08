@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from pydantic import BaseModel
@@ -34,7 +34,7 @@ class JobEventBus:
         self._lock = threading.Lock()
 
     @asynccontextmanager
-    async def subscribe(self) -> AsyncIterator[asyncio.Queue[str]]:
+    async def subscribe(self) -> AsyncGenerator[asyncio.Queue[str]]:
         """Subscribe to job events via context manager."""
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=self.SUBSCRIBER_QUEUE_SIZE)
         with self._lock:

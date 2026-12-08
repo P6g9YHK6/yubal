@@ -334,11 +334,8 @@ def find_track_by_fuzzy_title(
     # Build a mapping from title to track for lookup
     candidates: dict[str, AlbumTrack] = {t.title: t for t in album_tracks}
 
-    result = process.extractOne(title, candidates.keys())
-    if not result:
-        return None
-
-    matched_title, score, _ = result
+    # Never None here, candidates has at least one title
+    matched_title, score, _ = process.extractOne(title, candidates.keys())
 
     is_high = score > _FUZZY_MATCH_HIGH_CONFIDENCE
     is_acceptable = score > _FUZZY_MATCH_LOW_CONFIDENCE

@@ -5,7 +5,7 @@ import logging
 import sys
 import threading
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, ClassVar, override
@@ -86,7 +86,7 @@ class LogBuffer:
             self._lines.clear()
 
     @asynccontextmanager
-    async def subscribe(self) -> AsyncIterator[asyncio.Queue[str]]:
+    async def subscribe(self) -> AsyncGenerator[asyncio.Queue[str]]:
         """Subscribe to new log lines via context manager."""
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=self.SUBSCRIBER_QUEUE_SIZE)
         with self._subscribers_lock:
