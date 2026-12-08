@@ -28,7 +28,7 @@ COPY packages/ ./packages/
 RUN uv sync --package yubal-api --no-dev --frozen --no-cache --no-editable
 
 # Final runtime image
-FROM python:3.12-slim-trixie
+FROM python:3.15-slim-trixie
 
 ARG TARGETARCH
 ARG RSGAIN_VERSION=3.6
