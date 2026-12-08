@@ -321,13 +321,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await services.scheduler.stop()
 
     # Cancel any running jobs
-    services.shutdown_coordinator.begin_shutdown()
+    cancelled = services.shutdown_coordinator.begin_shutdown()
 
     # Suppress logging to prevent post-prompt messages
     suppress_logging()
 
-    # Clean up .part files from incomplete downloads (delegated to yubal)
-    cleanup_part_files(settings.data)
+    # Clean up .part files from incomplete downloads (delegated to yubal).
+    # Only after a cancel: walking a large library on spun down disks can
+    # take minutes, long enough for the healthcheck to mark us unhealthy.
+    if cancelled:
+        cleanup_part_files(settings.data)
 
     # Clean temp directory
     if settings.temp.exists():
