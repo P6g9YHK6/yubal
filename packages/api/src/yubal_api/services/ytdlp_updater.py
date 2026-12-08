@@ -188,7 +188,8 @@ def install(version: str, url: str, sha256: str, overlay_dir: Path) -> None:
         with zipfile.ZipFile(wheel) as zf:
             zf.extractall(staged)
         imported = _smoke_test(staged)
-        if imported != version:
+        # PyPI drops the leading zeros yt-dlp keeps (2026.12.6 vs 2026.12.06)
+        if parse_version(imported) != parse_version(version):
             raise ValueError(f"Downloaded yt-dlp reports {imported}, not {version}")
 
         old = Path(tmp) / "old"

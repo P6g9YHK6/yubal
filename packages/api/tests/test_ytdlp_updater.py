@@ -106,6 +106,26 @@ class TestInstall:
         assert ytdlp_updater.overlay_version(overlay) == "2099.1.1"
         assert sorted(p.name for p in overlay.parent.iterdir()) == ["yt-dlp"]
 
+    def test_zero_padded_version_matches(self, tmp_path: Path, serve: Any) -> None:
+        data = _wheel_bytes(tmp_path, "2026.12.06")
+        serve(data)
+        overlay = tmp_path / "config" / "yt-dlp"
+
+        install("2026.12.6", "https://x", hashlib.sha256(data).hexdigest(), overlay)
+
+        assert ytdlp_updater.overlay_version(overlay) == "2026.12.06"
+
+    def test_wrong_version_keeps_old(self, tmp_path: Path, serve: Any) -> None:
+        data = _wheel_bytes(tmp_path, "2026.12.5")
+        serve(data)
+        overlay = tmp_path / "config" / "yt-dlp"
+        _write_overlay(overlay, "2098.1.1")
+
+        with pytest.raises(ValueError, match="reports"):
+            install("2026.12.6", "https://x", hashlib.sha256(data).hexdigest(), overlay)
+
+        assert ytdlp_updater.overlay_version(overlay) == "2098.1.1"
+
     def test_bad_checksum_keeps_old(self, tmp_path: Path, serve: Any) -> None:
         serve(_wheel_bytes(tmp_path, "2099.1.1"))
         overlay = tmp_path / "config" / "yt-dlp"
