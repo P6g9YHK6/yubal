@@ -81,6 +81,21 @@ jobs:
           else
             echo "is_release=false" >> $GITHUB_OUTPUT
           fi
+      # Test the image before anything is pushed, so a broken build never
+      # reaches the registry
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: yubal:smoke
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            COMMIT_SHA=${{ steps.version.outputs.commit }}
+            IS_RELEASE=${{ steps.version.outputs.is_release }}
+          cache-from: type=gha
+      - name: Smoke test image
+        run: scripts/smoke_test_image.sh yubal:smoke
       - uses: docker/build-push-action@v7
         id: build
         with:
