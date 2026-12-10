@@ -42,12 +42,22 @@ const VALID_PATH_BASED_URLS = [
   "https://youtube.com/vi/dQw4w9WgXcQ",
 ];
 
+const VALID_ARTIST_URLS = [
+  "https://music.youtube.com/channel/UCxyz123",
+  "https://music.youtube.com/@SomeArtist",
+  "https://youtube.com/channel/UCabc",
+  "https://www.youtube.com/@some.artist",
+  "https://m.youtube.com/@artist-name",
+];
+
 const INVALID_URLS = [
   ["empty string", ""],
   ["Spotify URL", "https://spotify.com/playlist/abc"],
   ["SoundCloud URL", "https://soundcloud.com/track/xyz"],
   ["YouTube homepage", "https://youtube.com/"],
-  ["YouTube channel", "https://youtube.com/channel/abc"],
+  ["empty channel path", "https://music.youtube.com/channel/"],
+  ["bare handle marker", "https://music.youtube.com/@"],
+  ["handle on youtu.be", "https://youtu.be/@artist"],
   ["plain text", "not a url"],
   ["missing protocol", "youtube.com/watch?v=abc"],
   ["YouTube browse (not music)", "https://youtube.com/browse/VLPLxyz"],
@@ -80,6 +90,12 @@ describe("isValidUrl", () => {
 
   describe("valid path-based URLs (shorts, live, embed)", () => {
     test.each(VALID_PATH_BASED_URLS)("accepts %s", (url) => {
+      expect(isValidUrl(url)).toBe(true);
+    });
+  });
+
+  describe("valid artist/channel URLs", () => {
+    test.each(VALID_ARTIST_URLS)("accepts %s", (url) => {
       expect(isValidUrl(url)).toBe(true);
     });
   });
