@@ -26,7 +26,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import HTMLResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
-from yubal import cleanup_part_files
 from yubal.client import YTMusicClient
 from yubal.utils import set_request_interval
 
@@ -321,16 +320,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await services.scheduler.stop()
 
     # Cancel any running jobs
-    cancelled = services.shutdown_coordinator.begin_shutdown()
+    services.shutdown_coordinator.begin_shutdown()
 
     # Suppress logging to prevent post-prompt messages
     suppress_logging()
-
-    # Clean up .part files from incomplete downloads (delegated to yubal).
-    # Only after a cancel: walking a large library on spun down disks can
-    # take minutes, long enough for the healthcheck to mark us unhealthy.
-    if cancelled:
-        cleanup_part_files(settings.data)
 
     # Clean temp directory
     if settings.temp.exists():

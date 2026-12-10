@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from yubal import AudioCodec, CancelToken, cleanup_part_files
+from yubal import AudioCodec, CancelToken
 
 from yubal_api.db.subscription import SubscriptionFields
 from yubal_api.domain.enums import JobSource, JobStatus, ProgressStep
@@ -351,12 +351,6 @@ class JobExecutor:
             self._job_store.transition(job_id, JobStatus.FAILED)
 
         finally:
-            # Clean up .part files if job was cancelled
-            if cancel_token.is_cancelled:
-                cleaned = cleanup_part_files(self._base_path)
-                if cleaned:
-                    logger.info("Cleaned up %d partial download(s)", cleaned)
-
             self._cancel_tokens.pop(job_id, None)
 
             # Release active job slot AFTER cleanup, then start next
