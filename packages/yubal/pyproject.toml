@@ -14,7 +14,7 @@ dependencies = [
   # Pin to 1.x for older CPU compatibility (X86_V2 requirement in 2.x)
   "numpy<3.0",
   # JS runtime required by yt-dlp for YouTube's EJS challenge solver
-  "deno>=2.0",
+  "deno>=2.9.9",
 ]
 
 [project.urls]
