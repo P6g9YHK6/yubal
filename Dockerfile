@@ -1,5 +1,5 @@
 # Build frontend
-FROM oven/bun:1-alpine AS web-builder
+FROM oven/bun:1.4.5-alpine AS web-builder
 
 ARG VERSION=dev
 ARG COMMIT_SHA=dev
@@ -16,12 +16,11 @@ RUN VITE_VERSION=$VERSION \
     bun run build
 
 # Install Python dependencies
-FROM ghcr.io/astral-sh/uv:python3.15-trixie-slim AS python-builder
+FROM python:3.12.16-slim-trixie AS python-builder
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
 
-# Some dependencies (httptools) have no wheels for this Python yet and
-# compile from source
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+RUN apt-get update && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -30,10 +29,11 @@ COPY packages/ ./packages/
 RUN uv sync --package yubal-api --no-dev --frozen --no-cache --no-editable
 
 # Final runtime image
-FROM python:3.15-slim-trixie
+FROM python:3.12.16-slim-trixie
 
 ARG TARGETARCH
-ARG RSGAIN_VERSION=3.6
+ARG RSGAIN_VERSION=3.8
+ARG FFMPEG_VERSION=9.1
 
 WORKDIR /app
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -50,14 +50,30 @@ RUN set -eux \
     && apt-get install -y --no-install-recommends curl xz-utils ca-certificates gosu \
     #
     # --- ffmpeg (static) ---
+    && case "$TARGETARCH" in \
+         amd64) ffmpeg_arch=linux64 ;; \
+         arm64) ffmpeg_arch=linuxarm64 ;; \
+         *) echo "no ffmpeg build for $TARGETARCH" >&2; exit 1 ;; \
+       esac \
     && curl -fsSL --retry 3 --retry-delay 5 -o /tmp/ffmpeg.tar.xz \
-       "https://johnvansickle.com/ffmpeg/builds/ffmpeg-git-${TARGETARCH}-static.tar.xz" \
-    && tar -xJf /tmp/ffmpeg.tar.xz --strip-components=1 -C /usr/local/bin/ \
-       --wildcards '*/ffmpeg' '*/ffprobe' \
+       "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n${FFMPEG_VERSION}-latest-${ffmpeg_arch}-gpl-${FFMPEG_VERSION}.tar.xz" \
+    && tar -xJf /tmp/ffmpeg.tar.xz --strip-components=2 -C /usr/local/bin/ \
+       --wildcards '*/bin/ffmpeg' '*/bin/ffprobe' \
     && rm /tmp/ffmpeg.tar.xz \
     #
-    # --- rsgain (amd64 only) ---
-    && apt install -y rsgain \
+    # --- rsgain (AMD64 release, ARM64 Debian package) ---
+    && if [ "$TARGETARCH" = "amd64" ]; then \
+         curl -fsSL --retry 3 --retry-delay 5 -o /tmp/rsgain.tar.xz \
+           "https://github.com/complexlogic/rsgain/releases/download/v${RSGAIN_VERSION}/rsgain-${RSGAIN_VERSION}-Linux.tar.xz" \
+         && tar -xJf /tmp/rsgain.tar.xz -C /tmp \
+         && install -m 0755 "/tmp/rsgain-${RSGAIN_VERSION}-Linux/rsgain" /usr/local/bin/rsgain \
+         && install -d /usr/local/share/rsgain/presets \
+         && install -m 0644 "/tmp/rsgain-${RSGAIN_VERSION}-Linux/presets/"*.ini /usr/local/share/rsgain/presets/ \
+         && rsgain --version \
+         && rm -rf "/tmp/rsgain-${RSGAIN_VERSION}-Linux" /tmp/rsgain.tar.xz; \
+       elif [ "$TARGETARCH" = "arm64" ]; then \
+         apt-get install -y --no-install-recommends rsgain; \
+       fi \
     #
     # --- gosu (for entrypoint privilege drop) ---
     && gosu nobody true \

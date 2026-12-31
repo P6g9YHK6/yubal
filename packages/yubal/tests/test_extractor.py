@@ -1,13 +1,15 @@
 """Tests for MetadataExtractorService."""
 
 import logging
+from unittest.mock import MagicMock
 
 import pytest
 from conftest import MockYTMusicClient
 from pydantic import ValidationError
+from yubal.client import YTMusicClient
 from yubal.exceptions import CancellationError
 from yubal.models.cancel import CancelToken
-from yubal.models.enums import MatchResult, SkipReason, VideoType
+from yubal.models.enums import ContentKind, MatchResult, SkipReason, VideoType
 from yubal.models.track import TrackMetadata
 from yubal.models.ytmusic import Album, Artist, Playlist, SearchResult, Thumbnail
 from yubal.services import MetadataExtractorService
@@ -1762,6 +1764,21 @@ class TestUGCDownload:
         assert metadata is None
         assert skip_reason is SkipReason.UGC
 
+    def test_missing_artists_do_not_interrupt_playlist(self) -> None:
+        playlist = self._make_ugc_playlist()
+        track = playlist.tracks[0]
+        playlist.tracks.insert(
+            0, track.model_copy(update={"artists": [], "video_id": "noartists"})
+        )
+        mock = MockYTMusicClient(playlist=playlist, album=None, search_results=[])
+        service = MetadataExtractorService(mock, download_ugc=True)
+
+        tracks = extract_all(service, "https://music.youtube.com/playlist?list=PLtest")
+
+        assert [item.video_id for item in tracks] == ["noartists", "ugc123"]
+        assert tracks[0].artists == ["Unknown Artist"]
+        assert tracks[0].album_artists == ["Unknown Artist"]
+
     def test_ugc_extracted_when_download_ugc_enabled(self) -> None:
         """Should extract UGC tracks as unofficial when download_ugc is True."""
         playlist = self._make_ugc_playlist()
@@ -1952,3 +1969,120 @@ class TestUnsupportedVideoTypes:
         assert tracks[0].video_id == "vid123"
         assert tracks[0].omv_video_id is None
         assert tracks[0].atv_video_id is None
+
+
+class TestPreSaveAlbumExtraction:
+    """Tests for playlists containing tracks from Pre-Save albums."""
+
+    def test_extracts_presave_album_track_with_release_metadata(self) -> None:
+        """Keep album metadata when unreleased tracks are unplayable."""
+        mock_ytm = MagicMock()
+        mock_ytm.get_playlist.return_value = {
+            "title": "Saved Singles",
+            "tracks": [
+                {
+                    "videoId": "pre_rel_2",
+                    "videoType": "MUSIC_VIDEO_TYPE_ATV",
+                    "title": "Pre-Released Single",
+                    "artists": [{"name": "Test Artist", "id": "artist1"}],
+                    "album": {"id": "MPREb_presave", "name": "Upcoming Album"},
+                    "thumbnails": [
+                        {"url": "https://t.jpg", "width": 120, "height": 120}
+                    ],
+                    "duration_seconds": 210,
+                }
+            ],
+        }
+        mock_ytm.get_album.return_value = {
+            "title": "Upcoming Album",
+            "artists": [{"name": "Test Artist", "id": "artist1"}],
+            "year": "2026",
+            "thumbnails": [{"url": "https://t.jpg", "width": 544, "height": 544}],
+            "tracks": [
+                {
+                    "videoId": None,
+                    "title": "Unreleased Intro",
+                    "artists": [{"name": "Test Artist", "id": "artist1"}],
+                    "trackNumber": None,
+                    # ytmusicapi omits duration_seconds when duration is absent
+                },
+                {
+                    "videoId": "pre_rel_2",
+                    "title": "Pre-Released Single",
+                    "artists": [{"name": "Test Artist", "id": "artist1"}],
+                    "trackNumber": 2,
+                    "duration_seconds": 210,
+                },
+                {
+                    "videoId": None,
+                    "title": "Unreleased Outro",
+                    "artists": [{"name": "Test Artist", "id": "artist1"}],
+                    "trackNumber": None,
+                    "duration_seconds": None,
+                },
+            ],
+        }
+
+        client = YTMusicClient(ytmusic=mock_ytm)
+        service = MetadataExtractorService(client)
+
+        progress_list = list(
+            service.extract("https://music.youtube.com/playlist?list=PLsaved")
+        )
+
+        assert len(progress_list) == 1
+        assert progress_list[0].playlist_info.kind == ContentKind.PLAYLIST
+        track = progress_list[0].track
+        assert track is not None
+        assert track.year == "2026"
+        assert track.track_number == 2
+        assert track.total_tracks == 3
+        mock_ytm.get_song.assert_not_called()
+
+    def test_does_not_classify_album_as_complete_on_unreleased_track_match(
+        self,
+    ) -> None:
+        """Should not count an album track without video_id toward album completion."""
+        playlist = Playlist.model_validate(
+            {
+                "tracks": [
+                    {
+                        "videoId": "other123",
+                        "videoType": "MUSIC_VIDEO_TYPE_ATV",
+                        "title": "Unreleased Track",
+                        "artists": [{"name": "Test Artist", "id": "artist1"}],
+                        "album": {"id": "MPREb_presave", "name": "Upcoming Album"},
+                        "thumbnails": [
+                            {"url": "https://t.jpg", "width": 120, "height": 120}
+                        ],
+                        "duration_seconds": 180,
+                    }
+                ]
+            }
+        )
+        album = Album.model_validate(
+            {
+                "title": "Upcoming Album",
+                "artists": [{"name": "Test Artist", "id": "artist1"}],
+                "year": "2026",
+                "thumbnails": [{"url": "https://t.jpg", "width": 544, "height": 544}],
+                "tracks": [
+                    {
+                        "videoId": None,
+                        "title": "Unreleased Track",
+                        "artists": [{"name": "Test Artist", "id": "artist1"}],
+                        "trackNumber": None,
+                    }
+                ],
+            }
+        )
+
+        mock = MockYTMusicClient(playlist=playlist, album=album, search_results=[])
+        service = MetadataExtractorService(mock)
+
+        progress_list = list(
+            service.extract("https://music.youtube.com/playlist?list=PLsaved")
+        )
+
+        assert len(progress_list) == 1
+        assert progress_list[0].playlist_info.kind == ContentKind.PLAYLIST

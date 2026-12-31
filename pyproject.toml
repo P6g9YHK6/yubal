@@ -1,6 +1,6 @@
 [project]
 name = "yubal-workspace"
-version = "0.10.0"
+version = "0.11.0"
 requires-python = ">=3.12"
 
 [tool.uv.workspace]
@@ -14,7 +14,6 @@ dev = [
     "ruff>=0.17.6",
     "ty>=1.2.0",
     "pytest>=9.2.0",
-    "pytest-cov>=7.0.0",
     "pytest-socket>=0.8.1",
     "pytest-asyncio>=1.5.0",
 ]

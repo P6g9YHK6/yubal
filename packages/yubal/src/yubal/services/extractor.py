@@ -519,7 +519,7 @@ class MetadataExtractorService:
 
         for playlist_track in tracks:
             album_track = self._match_playlist_track_to_album(album, playlist_track)
-            if album_track:
+            if album_track and album_track.video_id:
                 matched_album_tracks.add(album_track.video_id)
 
         matched_count = len(matched_album_tracks)
@@ -1035,14 +1035,17 @@ class MetadataExtractorService:
             omv_id = None
             atv_id = None
 
+        artists = [a.name for a in track.artists if a.name.strip()] or [
+            "Unknown Artist"
+        ]
         return TrackMetadata(
             source_video_id=track.video_id,
             omv_video_id=omv_id,
             atv_video_id=atv_id,
             title=track.title,
-            artists=[a.name for a in track.artists],
+            artists=artists,
             album=track.album.name if track.album else track.title,
-            album_artists=[a.name for a in track.artists],
+            album_artists=artists,
             track_number=None,
             total_tracks=None,
             year=self._client.get_upload_year(track.video_id),

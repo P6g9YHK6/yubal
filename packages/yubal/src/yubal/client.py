@@ -3,7 +3,7 @@
 import logging
 import time
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -69,11 +69,11 @@ _QUICK_PICKS_TITLE = "Quick picks"
 # Home shelves to load, Quick picks is usually within the first five
 _HOME_SHELF_LIMIT = 10
 
-# YouTube now and then sends a playlist response with missing fields, which
-# ytmusicapi raises as a KeyError. The same request works a bit later, so
-# retry it before reporting the playlist as not found.
-_PLAYLIST_RETRIES = 2
-_PLAYLIST_RETRY_DELAY = 5.0  # seconds, doubles each retry (5s, 10s)
+# YouTube now and then sends a playlist or album response with missing fields,
+# which ytmusicapi raises as a KeyError. The same request works a bit later, so
+# retry it before giving up.
+_MALFORMED_RETRIES = 2
+_MALFORMED_RETRY_DELAY = 5.0  # seconds, doubles each retry (5s, 10s)
 
 
 class YTMusicProtocol(Protocol):
@@ -294,60 +294,66 @@ class YTMusicClient:
             AuthenticationRequiredError: If YouTube returned a sign-in page.
             UpstreamAPIError: If the API request fails.
         """
-        for attempt in range(_PLAYLIST_RETRIES + 1):
+        try:
+            return self._retry_malformed(
+                lambda: self._ytm.get_playlist(playlist_id, limit=None),
+                f"playlist {playlist_id}",
+            )
+        except (YTMusicServerError, YTMusicUserError) as e:
+            error_msg = str(e)
+            logger.warning("YTMusic API error for playlist %s: %s", playlist_id, e)
+
+            # Parse error to provide better error messages
+            specific_error = self._parse_playlist_error(error_msg, playlist_id)
+            if specific_error:
+                raise specific_error from e
+
+            raise UpstreamAPIError(f"Failed to fetch playlist: {e}") from e
+        except YTMusicError as e:
+            logger.warning("YTMusic error for playlist %s: %s", playlist_id, e)
+            raise UpstreamAPIError(f"Failed to fetch playlist: {e}") from e
+        except (KeyError, TypeError) as e:
+            logger.warning("Missing data in playlist response %s: %r", playlist_id, e)
+
+            # Check if YouTube returned a "Sign in" page (auth failure)
+            if isinstance(e, KeyError) and self._is_sign_in_response(str(e)):
+                raise AuthenticationRequiredError(
+                    "Authentication failed. YouTube returned a 'Sign in' page "
+                    "instead of playlist data. Your cookies may be invalid, "
+                    "expired, or from a non-authenticated session. Please "
+                    "re-export your cookies while logged into YouTube Music."
+                ) from e
+
+            raise PlaylistNotFoundError(
+                f"Playlist not found or malformed: {playlist_id}"
+            ) from e
+
+    def _retry_malformed(self, fetch: Callable[[], dict], what: str) -> dict:
+        """Call fetch, retrying when the response has missing fields.
+
+        A sign-in page is not retried, it will not go away by itself. The
+        last error is raised once the retries are used up.
+        """
+        for attempt in range(_MALFORMED_RETRIES + 1):
             try:
-                return self._ytm.get_playlist(playlist_id, limit=None)
-            except (YTMusicServerError, YTMusicUserError) as e:
-                error_msg = str(e)
-                logger.warning("YTMusic API error for playlist %s: %s", playlist_id, e)
-
-                # Parse error to provide better error messages
-                specific_error = self._parse_playlist_error(error_msg, playlist_id)
-                if specific_error:
-                    raise specific_error from e
-
-                raise UpstreamAPIError(f"Failed to fetch playlist: {e}") from e
-            except YTMusicError as e:
-                logger.warning("YTMusic error for playlist %s: %s", playlist_id, e)
-                raise UpstreamAPIError(f"Failed to fetch playlist: {e}") from e
+                return fetch()
             except (KeyError, TypeError) as e:
-                error_msg = str(e)
-
-                # Check if YouTube returned a "Sign in" page (auth failure)
-                if isinstance(e, KeyError) and self._is_sign_in_response(error_msg):
-                    logger.warning(
-                        "Missing data in playlist response %s: %s", playlist_id, e
-                    )
-                    raise AuthenticationRequiredError(
-                        "Authentication failed. YouTube returned a 'Sign in' page "
-                        "instead of playlist data. Your cookies may be invalid, "
-                        "expired, or from a non-authenticated session. Please "
-                        "re-export your cookies while logged into YouTube Music."
-                    ) from e
-
-                if attempt < _PLAYLIST_RETRIES:
-                    delay = _PLAYLIST_RETRY_DELAY * (2**attempt)
-                    logger.warning(
-                        "Missing data in playlist response %s (attempt %d/%d), "
-                        "retrying in %.0fs: %r",
-                        playlist_id,
-                        attempt + 1,
-                        _PLAYLIST_RETRIES + 1,
-                        delay,
-                        e,
-                    )
-                    time.sleep(delay)
-                    continue
-
+                is_sign_in = isinstance(e, KeyError) and self._is_sign_in_response(
+                    str(e)
+                )
+                if is_sign_in or attempt == _MALFORMED_RETRIES:
+                    raise
+                delay = _MALFORMED_RETRY_DELAY * (2**attempt)
                 logger.warning(
-                    "Missing data in playlist response %s after %d attempts: %r",
-                    playlist_id,
-                    _PLAYLIST_RETRIES + 1,
+                    "Missing data in response for %s (attempt %d/%d), "
+                    "retrying in %.0fs: %r",
+                    what,
+                    attempt + 1,
+                    _MALFORMED_RETRIES + 1,
+                    delay,
                     e,
                 )
-                raise PlaylistNotFoundError(
-                    f"Playlist not found or malformed: {playlist_id}"
-                ) from e
+                time.sleep(delay)
         raise AssertionError("unreachable")
 
     def _get_quick_picks(self) -> Playlist:
@@ -441,13 +447,18 @@ class YTMusicClient:
 
         logger.debug("Fetching album: %s", album_id)
         try:
-            data = self._ytm.get_album(album_id)
+            data = self._retry_malformed(
+                lambda: self._ytm.get_album(album_id), f"album {album_id}"
+            )
         except (YTMusicServerError, YTMusicUserError) as e:
             logger.warning("YTMusic API error for album %s: %s", album_id, e)
             raise UpstreamAPIError(f"Failed to fetch album: {e}") from e
         except YTMusicError as e:
             logger.warning("YTMusic error for album %s: %s", album_id, e)
             raise UpstreamAPIError(f"Failed to fetch album: {e}") from e
+        except (KeyError, TypeError) as e:
+            logger.warning("Missing data in album response %s: %r", album_id, e)
+            raise UpstreamAPIError(f"Album response malformed: {album_id}") from e
 
         album = Album.model_validate(data)
 
