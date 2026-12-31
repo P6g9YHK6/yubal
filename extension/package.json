@@ -24,9 +24,9 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@wxt-dev/auto-icons": "^2.0.0",
-    "lucide-static": "^1.88.0",
-    "oxfmt": "0.82.0",
-    "oxlint": "1.97.0",
+    "lucide-static": "^1.96.0",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "wxt": "^0.21.5"
