@@ -16,7 +16,7 @@ RUN VITE_VERSION=$VERSION \
     bun run build
 
 # Install Python dependencies
-FROM python:3.12.16-slim-trixie AS python-builder
+FROM python:3.15.3-slim-trixie AS python-builder
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
 
 # hadolint ignore=DL3008
@@ -29,7 +29,7 @@ COPY packages/ ./packages/
 RUN uv sync --package yubal-api --no-dev --frozen --no-cache --no-editable
 
 # Final runtime image
-FROM python:3.12.16-slim-trixie
+FROM python:3.15.3-slim-trixie
 
 ARG TARGETARCH
 ARG RSGAIN_VERSION=3.8
