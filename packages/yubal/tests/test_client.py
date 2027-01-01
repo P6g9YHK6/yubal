@@ -566,6 +566,58 @@ class TestGetArtistSummary:
         assert thumbnail_url == "https://example.com/artist.jpg"
         mock_ytmusic.get_artist_albums.assert_not_called()
 
+    @patch("yubal.client.time.sleep")
+    def test_retries_malformed_discography_page(
+        self, mock_sleep: MagicMock, mock_ytmusic: MagicMock, sample_artist_data: dict
+    ) -> None:
+        mock_ytmusic.get_artist.return_value = sample_artist_data
+        calls = {"albums_params": 0}
+
+        def fake_get_artist_albums(
+            channelId: str, params: str, limit: int | None = None, order: object = None
+        ) -> list[dict]:
+            if params == "albums_params":
+                calls["albums_params"] += 1
+                if calls["albums_params"] == 1:
+                    raise KeyError("Unable to find 'musicCarouselShelfRenderer'")
+                return [{"browseId": "MPREb_album1"}]
+            return [{"browseId": "MPREb_single1"}]
+
+        mock_ytmusic.get_artist_albums.side_effect = fake_get_artist_albums
+        client = YTMusicClient(ytmusic=mock_ytmusic)
+
+        discography = client.get_artist_albums("UC123")
+
+        assert discography.album_browse_ids == ["MPREb_album1", "MPREb_single1"]
+        assert calls["albums_params"] == 2
+        mock_sleep.assert_called_once()
+
+    @patch("yubal.client.time.sleep")
+    def test_raises_upstream_error_when_discography_stays_malformed(
+        self, mock_sleep: MagicMock, mock_ytmusic: MagicMock, sample_artist_data: dict
+    ) -> None:
+        mock_ytmusic.get_artist.return_value = sample_artist_data
+        mock_ytmusic.get_artist_albums.side_effect = KeyError("carousel")
+        client = YTMusicClient(ytmusic=mock_ytmusic)
+
+        with pytest.raises(UpstreamAPIError):
+            client.get_artist_albums("UC123")
+
+        assert mock_ytmusic.get_artist_albums.call_count == 3
+
+    @patch("yubal.client.time.sleep")
+    def test_retries_malformed_artist_page(
+        self, mock_sleep: MagicMock, mock_ytmusic: MagicMock
+    ) -> None:
+        mock_ytmusic.get_artist.side_effect = [
+            KeyError("musicCarouselShelfRenderer"),
+            {"name": "Artist", "thumbnails": [], "albums": {"results": []}},
+        ]
+        client = YTMusicClient(ytmusic=mock_ytmusic)
+
+        assert client.get_artist_summary("UC123")[0] == "Artist"
+        assert mock_ytmusic.get_artist.call_count == 2
+
     def test_raises_for_missing_artist(self, mock_ytmusic: MagicMock) -> None:
         mock_ytmusic.get_artist.return_value = {}
         client = YTMusicClient(ytmusic=mock_ytmusic)

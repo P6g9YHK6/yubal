@@ -5,7 +5,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, TypeVar, cast
 
 import yt_dlp
 from ytmusicapi import YTMusic
@@ -46,6 +46,8 @@ from yubal.utils.url import is_handle_url, parse_channel_id
 _DISCOGRAPHY_SECTIONS = ("albums", "singles")
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # Maximum number of albums to cache per client instance
 _ALBUM_CACHE_SIZE = 128
@@ -328,7 +330,7 @@ class YTMusicClient:
                 f"Playlist not found or malformed: {playlist_id}"
             ) from e
 
-    def _retry_malformed(self, fetch: Callable[[], dict], what: str) -> dict:
+    def _retry_malformed(self, fetch: Callable[[], T], what: str) -> T:
         """Call fetch, retrying when the response has missing fields.
 
         A sign-in page is not retried, it will not go away by itself. The
@@ -584,13 +586,20 @@ class YTMusicClient:
         """
         logger.debug("Fetching artist: %s", channel_id)
         try:
-            data = self._ytm.get_artist(channel_id)
+            data = self._retry_malformed(
+                lambda: self._ytm.get_artist(channel_id), f"artist {channel_id}"
+            )
         except (YTMusicServerError, YTMusicUserError) as e:
             logger.warning("YTMusic API error for artist %s: %s", channel_id, e)
             raise UpstreamAPIError(f"Failed to fetch artist: {e}") from e
         except YTMusicError as e:
             logger.warning("YTMusic error for artist %s: %s", channel_id, e)
             raise UpstreamAPIError(f"Failed to fetch artist: {e}") from e
+        except (KeyError, TypeError) as e:
+            logger.warning("Unreadable artist page %s: %r", channel_id, e)
+            raise UpstreamAPIError(
+                "YouTube Music returned an unreadable artist page, try again later"
+            ) from e
 
         if not data or not data.get("name"):
             raise ArtistNotFoundError(f"Artist not found: {channel_id}")
@@ -608,12 +617,23 @@ class YTMusicClient:
 
         if params and section_browse_id:
             try:
-                items = self._ytm.get_artist_albums(
-                    channelId=section_browse_id, params=params, limit=None
+                items = self._retry_malformed(
+                    lambda: self._ytm.get_artist_albums(
+                        channelId=section_browse_id, params=params, limit=None
+                    ),
+                    f"discography {section_browse_id}",
                 )
             except (YTMusicServerError, YTMusicUserError, YTMusicError) as e:
                 logger.warning("YTMusic error paginating discography: %s", e)
                 items = section.get("results") or []
+            except (KeyError, TypeError) as e:
+                # Not the inline preview: a partial discography would make
+                # the artist sync snapshot drop the missing releases.
+                logger.warning("Unreadable discography page: %r", e)
+                raise UpstreamAPIError(
+                    "YouTube Music returned an unreadable discography page, "
+                    "try again later"
+                ) from e
         else:
             items = section.get("results") or []
 
